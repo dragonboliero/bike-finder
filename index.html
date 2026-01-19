@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bike Finder - Live GPS</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        :root { --primary: #27ae60; --dark: #2c3e50; --light: #f4f7f6; }
+        body { font-family: sans-serif; background: var(--light); margin: 0; padding: 0; }
+        .header { background: white; padding: 15px; text-align: center; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        .container { max-width: 600px; margin: auto; padding: 15px; }
+        #map { height: 300px; width: 100%; border-radius: 15px; margin: 15px 0; box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
+        .controls { background: white; padding: 20px; border-radius: 15px; }
+        .btn { background: var(--primary); color: white; border: none; padding: 15px; border-radius: 10px; width: 100%; font-weight: bold; cursor: pointer; }
+        .shop-card { background: white; padding: 15px; border-radius: 12px; margin-bottom: 10px; display: flex; justify-content: space-between; border-left: 5px solid var(--primary); box-shadow: 0 2px 5px rgba(0,0,0,0.05); }
+        .distance-badge { background: #e8f5e9; color: var(--primary); padding: 5px 10px; border-radius: 20px; font-size: 0.8em; font-weight: bold; }
+        .action-link { font-size: 0.8em; color: var(--primary); text-decoration: none; font-weight: bold; margin-top: 10px; display: inline-block; }
+    </style>
+</head>
+<body>
+
+<div class="header"><h3>🚲 Live Bike Finder</h3></div>
+
+<div class="container">
+    <div class="controls">
+        <label>Search Radius: <span id="rangeVal">5</span> km</label>
+        <input type="range" id="radiusSlider" min="1" max="30" value="5" style="width:100%; accent-color:var(--primary);" oninput="document.getElementById('rangeVal').innerText=this.value">
+        <button class="btn" onclick="startLocationSearch()">📍 Use My Current Location</button>
+    </div>
+
+    <div id="map"></div>
+    <div id="resultsList"></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+    const map = L.map('map').setView([52.23, 21.01], 6); // Default view over Poland
+    let markersLayer = L.layerGroup().addTo(map);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+    function startLocationSearch() {
+        const listContainer = document.getElementById('resultsList');
+        listContainer.innerHTML = "<p style='text-align:center'>Detecting your location...</p>";
+
+        if (!navigator.geolocation) {
+            alert("Geolocation is not supported by your browser");
+            return;
+        }
+
+        // 1. Get real coordinates from the device
+        navigator.geolocation.getCurrentPosition(
+            (position) => {
+                const lat = position.coords.latitude;
+                const lon = position.coords.longitude;
+                runSearch(lat, lon);
+            },
+            (error) => {
+                listContainer.innerHTML = "<p style='color:red'>Permission denied or GPS error. Try enabling location services.</p>";
+            },
+            { enableHighAccuracy: true }
+        );
+    }
+
+    async function runSearch(lat, lon) {
+        const radiusMeters = document.getElementById('radiusSlider').value * 1000;
+        const listContainer = document.getElementById('resultsList');
+        
+        markersLayer.clearLayers();
+        map.setView([lat, lon], 14);
+
+        // User Marker
+        L.marker([lat, lon]).addTo(markersLayer).bindPopup("You are here").openPopup();
+        L.circle([lat, lon], { radius: radiusMeters, color: '#27ae60', fillOpacity: 0.1 }).addTo(markersLayer);
+
+        const query = `[out:json];node["shop"="bicycle"](around:${radiusMeters}, ${lat}, ${lon});out body;`;
+        const url = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`;
+
+        try {
+            const response = await fetch(url);
+            const data = await response.json();
+            
+            const shops = data.elements.map(item => {
+                const t = item.tags || {};
+                let web = t.website || t["contact:website"] || null;
+                if (web && !web.startsWith('http')) web = 'https://' + web;
+
+                return {
+                    name: t.name || "Bike Shop",
+                    address: `${t["addr:street"] || ""} ${t["addr:housenumber"] || ""}`.trim() || "Address unknown",
+                    website: web,
+                    lat: item.lat, lon: item.lon,
+                    dist: calculateDistance(lat, lon, item.lat, item.lon)
+                };
+            }).sort((a, b) => a.dist - b.dist);
+
+            listContainer.innerHTML = shops.length ? "" : "No shops found in this area.";
+            
+            shops.forEach(shop => {
+                L.marker([shop.lat, shop.lon]).addTo(markersLayer).bindPopup(shop.name);
+                const navUrl = `https://www.google.com/maps/dir/?api=1&origin=${lat},${lon}&destination=${shop.lat},${shop.lon}&travelmode=bicycling`;
+
+                const card = document.createElement('div');
+                card.className = 'shop-card';
+                card.innerHTML = `
+                    <div>
+                        <h4>${shop.name}</h4>
+                        <div style="font-size:0.8em; color:#666;">📍 ${shop.address}</div>
+                        <a class="action-link" href="${navUrl}" target="_blank">Directions</a>
+                        ${shop.website ? ` | <a class="action-link" href="${shop.website}" target="_blank">Website</a>` : ''}
+                    </div>
+                    <div class="distance-badge">${shop.dist.toFixed(1)} km</div>
+                `;
+                listContainer.appendChild(card);
+            });
+        } catch (e) { listContainer.innerHTML = "Error loading data."; }
+    }
+
+    function calculateDistance(lat1, lon1, lat2, lon2) {
+        const R = 6371;
+        const dLat = (lat2-lat1) * Math.PI/180;
+        const dLon = (lon2-lon1) * Math.PI/180;
+        const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1*Math.PI/180) * Math.cos(lat2*Math.PI/180) * Math.sin(dLon/2) * Math.sin(dLon/2);
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    }
+</script>
+</body>
+</html>
